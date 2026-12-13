@@ -16,6 +16,44 @@ from exstyle import bbox
 FONT_CSS = {8: "'Comic Shanns', 'Comic Mono', monospace", 6: "'Nunito', sans-serif"}
 
 
+def _attr(value):
+    """Escape a value that goes into an SVG attribute, so a diagram file can
+    never break out of one with a hand-edited colour or dataURL (#81)."""
+    return html.escape(str(value), quote=True)
+
+
+def _num(value, default=0.0):
+    """A float from a document field. A diagram file that writes a string where
+    a number belongs reads as the default instead of raising or reaching the
+    SVG markup (#81)."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_doc(els, files):
+    """A copy of the document with geometry as floats and colours/dataURLs
+    escaped, so nothing from the file reaches the SVG raw (#81)."""
+    out = []
+    for e in els:
+        e = dict(e)
+        for k, d in (("x", 0), ("y", 0), ("width", 0), ("height", 0), ("opacity", 100),
+                     ("fontSize", 20), ("lineHeight", 1.25), ("strokeWidth", 2)):
+            if k in e:
+                e[k] = _num(e[k], d)
+        for k in ("strokeColor", "backgroundColor"):
+            if k in e:
+                e[k] = _attr(e[k])
+        pts = e.get("points")
+        if pts:
+            e["points"] = [[_num(p[0]), _num(p[1])] for p in pts
+                           if isinstance(p, (list, tuple)) and len(p) == 2] or [[0, 0]]
+        out.append(e)
+    files = {k: {**v, "dataURL": _attr(v["dataURL"])} for k, v in files.items() if v.get("dataURL")}
+    return out, files
+
+
 def render_svg(d, square=False, fonts=None, groups=False):
     """Return the SVG text for an Excalidraw document.
     fonts: {family-name: [woff2 bytes, ...]} to embed as @font-face (see export.py).
@@ -23,7 +61,8 @@ def render_svg(d, square=False, fonts=None, groups=False):
     script it (see export.py --html); the drawing itself is identical either way."""
     els = [e for e in d["elements"] if not e.get("isDeleted")]
     byid = {e["id"]: e for e in els}
-    files = d.get("files", {})
+    els, files = _safe_doc(els, d.get("files", {}))
+    byid = {e["id"]: e for e in els}
     xs0, ys0, xs1, ys1 = zip(*(bbox(e) for e in els))
     pad = 40
     minx, miny, maxx, maxy = min(xs0) - pad, min(ys0) - pad, max(xs1) + pad, max(ys1) + pad
