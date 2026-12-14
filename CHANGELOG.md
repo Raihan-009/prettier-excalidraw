@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Lint: cell grids are grouped per strip (#62). Tiny equal-sized cells drawn on a
+  strip are matched to the strip they sit on before the spacing check runs, so a
+  row that holds several strips with uneven gaps between them is recognised
+  instead of being reported as a pile of `box-overlap` collisions. A cell that
+  really sits on another strip is still flagged.
+
 ### Planned
 See [ROADMAP.md](ROADMAP.md).
 
