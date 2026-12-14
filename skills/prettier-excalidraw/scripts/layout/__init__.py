@@ -8,6 +8,7 @@ Public entry point (wired up in #52):
 from .graph import Graph, Node, Edge, Container, from_spec, direction  # noqa: F401
 from .rank import rank  # noqa: F401
 from .order import order, crossings  # noqa: F401
+from .place import place  # noqa: F401
 
 
 def layout(spec, measure):
