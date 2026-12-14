@@ -77,6 +77,10 @@ where overlaps come from; it stops scaling past ~25 components.
 barycentre of neighbours to reduce crossings, assign positions on the 20 px grid
 with the gaps from the style guide, treat regions as compound nodes sized to their
 children. Run the collision lint rules afterwards and nudge until clean.
+**Status (v0.8.2).** Three of five stages are in `scripts/layout/`: rank (#48),
+order (#49) and place (#50). Region sizing (#51) and the nudge pass with the
+`build.py` hook (#52) remain, so specs still need coordinates today. The design
+and the stage contracts are in `scripts/layout/README.md`.
 
 ### 3.2 Large diagrams  (M, after 3.1)
 Crowding rule in `lint.py` (too many boxes per region, labels under a minimum

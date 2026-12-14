@@ -6,39 +6,52 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Planned
+See [ROADMAP.md](ROADMAP.md).
+
+## [0.8.2] - 2026-12-14
+
+### Security
+- SVG and HTML export: values from a `.excalidraw` file are escaped before they
+  reach the markup (#81). A hand-edited `strokeColor`, `backgroundColor`,
+  `files[].dataURL` or element `type` could break out of its attribute, and the
+  page `export.py --html` writes inlines that SVG, so opening the export of an
+  untrusted diagram could run script. Colours and data URLs are now escaped, the
+  element type is escaped in the `class` attribute, and geometry, `strokeWidth`,
+  `opacity` and font sizes are read as numbers. The output for ordinary diagrams
+  is unchanged. If you export diagrams you did not write, update.
+  Contributed by @rahul05ranjan (#83).
+
 ### Added
-- Auto-layout stage 3 (#50): `layout/place.py` — turns the ranks and orders
-  into coordinates, so a spec can leave `x` / `y` out and the builder works
-  out where everything goes. The rank axis follows the graph's direction
-  (`"lr"` left to right, `"tb"` top to bottom) and each rank is centred on the
-  cross-axis; siblings in a rank sit about 20 px apart edge to edge, and the
-  gap between two ranks fits the widest label on any edge between them,
-  clamped to 120–400 px. Every coordinate lands on the 20 px grid, a node
-  with explicit coordinates is never moved, and a container that mixes fixed
-  and free children puts its free children in a row 60 px below the lowest
-  fixed one, with a warning; `TestPlace` tests in `tests/test_layout.py`.
+- Auto-layout stage 3 (#50): `layout/place.py` turns the ranks and orders into
+  coordinates. The rank axis follows the graph's direction (`"lr"` left to
+  right, `"tb"` top to bottom) and each rank is centred on the cross-axis, with
+  its nodes in the order stage 2 gave so the crossings it removed stay removed.
+  Siblings in a rank sit about 20 px apart edge to edge, and the gap between two
+  ranks fits the widest label on any edge between them, clamped to 120–400 px.
+  Every coordinate is a whole number on the 20 px grid. A node or region with
+  explicit coordinates is never moved; a container that mixes fixed and free
+  children puts its free children in a row 60 px below the lowest fixed one,
+  with a warning. A region without coordinates is left to stage 4 (#51) and
+  reported in the new `Graph.warnings` list. `layout()` is not wired into
+  `build.py` yet (#52), so specs still need coordinates. `TestPlace` tests in
+  `tests/test_layout.py`. Contributed by @raihankhan (#85).
 
 ### Fixed
 - Lint: cell grids are grouped per strip (#62). Tiny equal-sized cells drawn on a
   strip are matched to the strip they sit on before the spacing check runs, so a
   row that holds several strips with uneven gaps between them is recognised
   instead of being reported as a pile of `box-overlap` collisions. A cell that
-  really sits on another strip is still flagged.
-- Auto-layout stage 3 (#50): the nodes in a rank are now laid out in the order
-  stage 2 gave them, instead of in spec order. Stage 2 removes the crossings
-  between ranks, and laying the nodes out in spec order put them straight
-  back into the coordinates. A region child is handled too: a region with
-  explicit coordinates is a fixed child and is placed like any other, and a
-  free region is left to stage #51, which is the stage that sizes the
-  containers, and reported in the layout warnings rather than dropped
-  silently. The free row in a mixed container now follows a fixed child
-  above the origin instead of assuming the origin is the lowest point, the
-  mixed-container warning is no longer repeated when a level is laid out
-  twice, and the computed coordinates are whole numbers rather than a mix of
-  ints and floats.
+  really sits on another strip is still flagged. Contributed by @raihankhan (#86).
+- Preview and export no longer stop on a diagram file with a string or `null`
+  where a number belongs, a `files` entry with no `dataURL`, or malformed
+  `points`; the value reads as its default and the rest of the diagram renders
+  (#83).
 
-### Planned
-See [ROADMAP.md](ROADMAP.md).
+### Changed
+- CI: the workflows pin `actions/checkout` and `actions/setup-python` to commit
+  SHAs, and `ci.yml` and the reusable `lint-diagrams.yml` run with a read-only
+  token (#82). Contributed by @rahul05ranjan (#84).
 
 ## [0.8.1] - 2026-11-02
 

@@ -76,9 +76,8 @@ Container(id, title_w, parent, children, fixed, w, h, x, y)
 | #51 regions | `size_containers(graph) -> None` | post-order: lay out children, set container `w`/`h` from their bounds plus insets, then treat as a node | two levels of nesting; title row kept clear |
 | #52 nudge + integration | `nudge(graph, lint_findings) -> bool` and the `build.py` hook | shift along the rank axis, pick a different `bend`, move a label; bounded passes; `build.py` calls `layout()` when any element lacks `x`/`y` or `--layout` is given | every example spec with coordinates stripped builds and lints clean |
 
-Stages #48, #49 can be built and tested in isolation now. #50 needs #48/#49.
-#51 needs #50. #52 needs all of them. Take them in order, or coordinate on the
-tracking issue.
+Stages #48, #49 and #50 are done. #51 needs #50 and is next. #52 needs all of
+them. Take them in order, or coordinate on the tracking issue.
 
 ### What #51 has to change in stage 3
 
@@ -114,9 +113,9 @@ scripts/layout/
   README.md      this note
   __init__.py    layout(spec, measure) -> spec   (wires stages; raises until #52)
   graph.py       model + from_spec()            (done)
-  rank.py        #48
-  order.py       #49
-  place.py       #50
+  rank.py        #48                            (done)
+  order.py       #49                            (done)
+  place.py       #50                            (done)
   regions.py     #51
   nudge.py       #52
 tests/test_layout.py   one class per stage
