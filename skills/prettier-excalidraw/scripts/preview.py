@@ -23,12 +23,16 @@ def _attr(value):
 
 
 def _num(value, default=0.0):
-    """A float from a document field. A diagram file that writes a string where
-    a number belongs reads as the default instead of raising or reaching the
-    SVG markup (#81)."""
+    """A number from a document field. A value that is already an int or a
+    float is kept as it is, so the output of benign diagrams is unchanged;
+    anything else is read as a float, and a diagram file that writes a string
+    where a number belongs reads as the default instead of raising or reaching
+    the SVG markup (#81)."""
+    if isinstance(value, (int, float)):
+        return value
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -48,8 +52,9 @@ def _safe_doc(els, files):
         pts = e.get("points")
         if pts:
             e["points"] = [[_num(p[0]), _num(p[1])] for p in pts
-                           if isinstance(p, (list, tuple)) and len(p) == 2] or [[0, 0]]
+                           if isinstance(p, (list, tuple)) and len(p) >= 2] or [[0, 0]]
         out.append(e)
+    files = files if isinstance(files, dict) else {}
     files = {k: {**v, "dataURL": _attr(v["dataURL"])} for k, v in files.items() if v.get("dataURL")}
     return out, files
 
@@ -60,7 +65,6 @@ def render_svg(d, square=False, fonts=None, groups=False):
     groups: wrap each element in <g id=... class=... data-...> so a page can style and
     script it (see export.py --html); the drawing itself is identical either way."""
     els = [e for e in d["elements"] if not e.get("isDeleted")]
-    byid = {e["id"]: e for e in els}
     els, files = _safe_doc(els, d.get("files", {}))
     byid = {e["id"]: e for e in els}
     xs0, ys0, xs1, ys1 = zip(*(bbox(e) for e in els))
@@ -173,7 +177,8 @@ def _tooltip(e, byid):
 
 def _group_open(e, byid):
     kind = _kind(e, byid)
-    attrs = [f'id="{html.escape(e["id"], quote=True)}"', f'class="{kind}"']
+    attrs = [f'id="{html.escape(e["id"], quote=True)}"',
+             f'class="{html.escape(kind, quote=True)}"']
     custom = e.get("customData") or {}
     if kind == "arrow":
         a = (e.get("startBinding") or {}).get("elementId") or ""
