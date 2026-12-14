@@ -133,6 +133,10 @@ def place(graph: Graph, container_id, orders):
     Nodes with explicit coordinates keep them (rule 1). A container that mixes
     fixed and free children places its free children in a row 60 px below the
     lowest fixed child and records a warning.
+
+    Every placed node ends up with an `x` and a `y`, the fixed ones included,
+    so `node.fixed is not None` is what tells a later stage which coordinates
+    were computed here and which were copied from the spec.
     """
     kids = list(graph.children(container_id))
     ranked = {}
