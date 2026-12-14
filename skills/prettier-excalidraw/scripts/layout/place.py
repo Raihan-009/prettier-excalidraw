@@ -38,6 +38,21 @@ def _snap_up(v):
     return int(-(-v // GRID)) * GRID
 
 
+def _next_on_grid(end, gap):
+    """The first grid position at least `gap` beyond `end`.
+
+    `end` is where the previous element stops. The result is a multiple of
+    the grid, so an element placed there is on the grid, and the distance
+    from `end` is never smaller than `gap`.
+
+    Placing the element at this position rather than snapping an accumulated
+    offset matters: a box that is 70 px tall leaves only 10 px to the next
+    grid line, so snapping the offset would put the next element 10 px away
+    instead of the 20 px the guide asks for.
+    """
+    return _snap_up(end + gap)
+
+
 def _extent(graph, node_id):
     """The node's (width, height), tolerating a node that has neither."""
     n = graph.nodes.get(node_id)
@@ -54,9 +69,10 @@ def _horizontal(graph):
 def _gap_between(graph, container_id, rank, next_rank, ranks):
     """The gap between two ranks: the widest label on any edge between them.
 
-    The edge's `label_w` is the width the label will occupy, computed once by
-    `graph.from_spec` as `11 px * label length + 40`, so the layout and the
-    builder agree on how wide a label is. Rule 3 clamps that to 120-400 px.
+    The edge's `label_w` is the width the rule in the layout README gives a
+    label: `11 px * label length + 40`. The rule clamps that to 120-400 px.
+    The rendered label the builder draws is narrower than that, so the gap
+    this produces is comfortably wider than the text it holds.
     """
     widest = 0.0
     for e in graph.edges_within(container_id):
@@ -74,27 +90,37 @@ def _place_mixed(graph, container_id, free, fixed):
     Rule 1 of the README: the unfixed children go in a row 60 px below the
     lowest fixed child, with a warning, so a hand-placed element keeps its
     place and the rest of the container stays tidy around it.
+
+    "Below" is a vertical notion, so the row always sits lower in y than the
+    fixed children, whichever way the ranks run. The row of free children
+    spreads along x, starting beside the fixed children rather than at the
+    origin of the drawing.
     """
+    # How far the fixed children reach down, so the row starts clear of them,
+    # and where they start across, so the row sits beside them.
     lowest = 0.0
+    leading = None
     for nid in fixed:
         n = graph.nodes[nid]
         w, h = _extent(graph, nid)
         lowest = max(lowest, n.fixed[1] + h)
-    horizontal = _horizontal(graph)
-    cross = 0.0
+        if leading is None or n.fixed[0] < leading:
+            leading = n.fixed[0]
+    if leading is None:
+        leading = 0.0
+    row_y = _snap_up(lowest + MIXED_ROW_GAP)
+    cross = _snap(leading)
     for nid in free:
         n = graph.nodes[nid]
         w, h = _extent(graph, nid)
-        if horizontal:
-            n.x = _snap(0.0)
-            n.y = _snap_up(lowest + MIXED_ROW_GAP + cross)
-            cross += h + SIBLING_GAP
-        else:
-            n.y = _snap(0.0)
-            n.x = _snap_up(lowest + MIXED_ROW_GAP + cross)
-            cross += w + SIBLING_GAP
-    if container_id is not None:
-        graph.warnings.append(f"layout: mixed container {container_id}")
+        n.x = cross
+        n.y = row_y
+        cross = _next_on_grid(cross + w, SIBLING_GAP)
+    # The root has no container id, but it is still a level that mixes fixed
+    # and free children, so it warns too: the caller needs to be able to tell
+    # a normal layout from one that fell back to the mixed rule.
+    name = container_id if container_id is not None else "root"
+    graph.warnings.append(f"layout: mixed container {name}")
 
 
 def place(graph: Graph, container_id, orders):
@@ -146,19 +172,27 @@ def place(graph: Graph, container_id, orders):
             w, h = _extent(graph, nid)
             along = max(along, w if horizontal else h)
         # The run along the cross-axis, centred on the axis. The nodes are laid
-        # out first, each one snapped up so it keeps the gap the style guide
-        # asks for, and the whole run is then shifted by a single grid step so
-        # it sits centred on the axis. Shifting the run as one keeps every
-        # gap inside it intact.
-        offsets = []
+        # out first, each one placed so the gap to its predecessor is at least
+        # the gap the style guide asks for, and the whole run is then shifted by
+        # a single grid step so it sits centred on the axis. Shifting the run
+        # as one keeps every gap inside it intact.
+        positions = []
         extents = []
         cross = 0.0
-        for nid in ids:
-            offsets.append(cross)
+        for k, nid in enumerate(ids):
             w, h = _extent(graph, nid)
-            extents.append(h if horizontal else w)
-            cross += (h if horizontal else w) + SIBLING_GAP
-        positions = [_snap_up(off) for off in offsets]
+            extent = h if horizontal else w
+            if k:
+                # The next node starts at the first grid position at least the
+                # gap beyond where the previous one stops. Placing it there
+                # keeps it on the grid and keeps the gap at least the size
+                # the style guide asks for. Snapping the accumulated offset
+                # instead would let a node land closer to its predecessor than
+                # the gap asks for, because the snap rounds the total down
+                # relative to where the previous node actually sits.
+                cross = _next_on_grid(positions[-1] + extents[-1], SIBLING_GAP)
+            positions.append(cross)
+            extents.append(extent)
         # Centre the run on the axis. The run's extent is not always a
         # multiple of two grid steps, so the shift is the grid step that
         # leaves the centre closest to the axis. Two shifts can tie; the
@@ -184,4 +218,7 @@ def place(graph: Graph, container_id, orders):
         gap = 0
         if i + 1 < len(ranks_sorted):
             gap = _gap_between(graph, container_id, r, ranks_sorted[i + 1], ranked)
-        rank_pos += along + gap
+        # The next rank's origin is the first grid position at least the gap
+        # beyond where this rank actually ends, so the realised gap is never
+        # below the one `_gap_between` computed.
+        rank_pos = _next_on_grid(_snap_up(rank_pos) + along, gap)
