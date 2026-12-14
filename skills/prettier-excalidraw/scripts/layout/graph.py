@@ -49,6 +49,7 @@ class Graph:
     edges: List[Edge] = field(default_factory=list)
     containers: Dict[str, Container] = field(default_factory=dict)
     root: List[str] = field(default_factory=list)       # top-level node and container ids
+    warnings: List[str] = field(default_factory=list)   # notes the stages want to pass on
 
     def children(self, container_id):
         """Direct children (node and container ids) of a container, or the root list."""

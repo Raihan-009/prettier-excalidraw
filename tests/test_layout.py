@@ -16,6 +16,7 @@ from layout import (  # noqa: E402
     rank,
     order,
     crossings,
+    place,
 )
 
 
@@ -252,9 +253,206 @@ class TestOrder(unittest.TestCase):
         )
 
 
-@unittest.skip("stage 3 (#50) not implemented")
 class TestPlace(unittest.TestCase):
-    pass
+    """Stage 3 (#50): ranks and orders become coordinates on the 20 px grid."""
+
+    def _placed(self, spec=None, container_id=None):
+        """Build the model, rank and order it, then place it."""
+        g = from_spec(spec if spec is not None else SPEC, measure)
+        orders = order(g, container_id, rank(g, container_id))
+        place(g, container_id, orders)
+        return g, orders
+
+    def test_positions_land_on_the_20px_grid(self):
+        """Every computed coordinate is a multiple of 20 (rule 3)."""
+        g = from_spec(SPEC, measure)
+        orders = order(g, None, rank(g, None))
+        place(g, None, orders)
+        for nid, n in g.nodes.items():
+            if n.x is None or n.y is None:
+                continue
+            for axis, v in (("x", n.x), ("y", n.y)):
+                self.assertEqual(v % 20, 0, f"{nid}.{axis} = {v} is off the 20 px grid")
+
+    def test_explicit_coordinates_win(self):
+        """A fixed node keeps its coordinates, even off the grid (rule 1)."""
+        g = from_spec(SPEC, measure)
+        orders = order(g, None, rank(g, None))
+        place(g, None, orders)
+        self.assertEqual((g.nodes["e"].x, g.nodes["e"].y), (1000, 0),
+                         "the fixed node must not be moved")
+
+    def test_no_two_boxes_overlap(self):
+        """Nothing placed in a rank or across ranks may overlap."""
+        g = from_spec(SPEC, measure)
+        orders = order(g, None, rank(g, None))
+        place(g, None, orders)
+        placed = [(nid, n) for nid, n in g.nodes.items()
+                  if n.fixed is None and n.x is not None and n.y is not None]
+        for i, (aid, a) in enumerate(placed):
+            for bid, b in placed[i + 1:]:
+                overlap = (a.x < b.x + b.w and b.x < a.x + a.w
+                           and a.y < b.y + b.h and b.y < a.y + a.h)
+                self.assertFalse(overlap, f"{aid} overlaps {bid}")
+
+    def test_siblings_in_a_rank_keep_the_gap(self):
+        """The nodes in a rank keep at least the 20 px gap (rule 3).
+
+        The style guide asks for "~20 px between siblings" and "snap to a 20 px
+        grid". A box whose height is not a multiple of 20 can only honour both
+        by rounding up, so the gap is at least 20 px.
+        """
+        spec = {
+            "layout": "lr",
+            "elements": [
+                {"id": "p", "type": "box", "label": "p"},
+                {"id": "q", "type": "box", "label": "q"},
+            ],
+        }
+        g = from_spec(spec, measure)
+        orders = order(g, None, rank(g, None))
+        place(g, None, orders)
+        p, q = g.nodes["p"], g.nodes["q"]
+        gap = q.y - (p.y + p.h)
+        self.assertGreaterEqual(gap, 20, "siblings in a rank keep the 20 px gap")
+
+    def test_gap_between_ranks_fits_the_widest_label(self):
+        """The gap between two ranks fits the widest label on the edge (rule 3).
+
+        "writes orders" is 13 characters, so the label is 11 * 13 + 40 = 183 px
+        wide. The gap is at least that, rounded up onto the grid.
+        """
+        spec = {
+            "layout": "lr",
+            "elements": [
+                {"id": "a", "type": "box", "label": "a"},
+                {"id": "b", "type": "box", "label": "b"},
+                {"type": "arrow", "from": "a", "to": "b", "label": "writes orders"},
+            ],
+        }
+        g = from_spec(spec, measure)
+        orders = order(g, None, rank(g, None))
+        place(g, None, orders)
+        a, b = g.nodes["a"], g.nodes["b"]
+        gap = b.x - (a.x + a.w)
+        self.assertGreaterEqual(gap, 183, "the gap fits the label width")
+        self.assertLessEqual(gap, 183 + 20, "the gap is the label width, rounded up to the grid")
+
+    def test_gap_between_ranks_is_at_least_120px(self):
+        """An unlabelled edge still gets the 120 px floor (rule 3)."""
+        spec = {
+            "layout": "lr",
+            "elements": [
+                {"id": "a", "type": "box", "label": "a"},
+                {"id": "b", "type": "box", "label": "b"},
+                {"type": "arrow", "from": "a", "to": "b"},
+            ],
+        }
+        g = from_spec(spec, measure)
+        orders = order(g, None, rank(g, None))
+        place(g, None, orders)
+        a, b = g.nodes["a"], g.nodes["b"]
+        self.assertGreaterEqual(b.x - (a.x + a.w), 120, "the floor is 120 px")
+
+    def test_rank_is_centred_on_the_cross_axis(self):
+        """The run of a rank is centred on the cross-axis.
+
+        A run whose extent is not a multiple of two grid steps cannot sit
+        exactly on the axis, so the centre is within half a grid step of it.
+        """
+        spec = {
+            "layout": "lr",
+            "elements": [
+                {"id": "a", "type": "box", "label": "a"},
+                {"id": "b", "type": "box", "label": "b"},
+            ],
+        }
+        g = from_spec(spec, measure)
+        orders = order(g, None, rank(g, None))
+        place(g, None, orders)
+        a, b = g.nodes["a"], g.nodes["b"]
+        mid = (a.y + a.h / 2 + b.y + b.h / 2) / 2
+        self.assertLessEqual(abs(mid), 10, "the rank is centred on the cross-axis")
+
+    def test_tb_direction_puts_the_ranks_on_y(self):
+        """In "tb" the rank axis runs down y instead of across x."""
+        spec = {
+            "layout": "tb",
+            "elements": [
+                {"id": "a", "type": "box", "label": "a"},
+                {"id": "b", "type": "box", "label": "b"},
+                {"type": "arrow", "from": "a", "to": "b"},
+            ],
+        }
+        g = from_spec(spec, measure)
+        orders = order(g, None, rank(g, None))
+        place(g, None, orders)
+        a, b = g.nodes["a"], g.nodes["b"]
+        self.assertGreater(b.y, a.y, "in tb the second rank is lower down")
+        self.assertEqual(a.x, b.x, "in tb the ranks share a column")
+
+    def test_placement_is_deterministic(self):
+        """The same spec gives the same coordinates every time (rule 4)."""
+        first = from_spec(SPEC, measure)
+        place(first, None, order(first, None, rank(first, None)))
+        second = from_spec(SPEC, measure)
+        place(second, None, order(second, None, rank(second, None)))
+        for nid, n in first.nodes.items():
+            other = second.nodes[nid]
+            self.assertEqual((n.x, n.y), (other.x, other.y),
+                             f"{nid} must land in the same place every time")
+
+    def test_mixed_container_places_free_children_below_the_fixed_one(self):
+        """A container mixing fixed and free children warns and rows them (rule 1)."""
+        spec = {
+            "layout": "lr",
+            "elements": [
+                {"id": "r", "type": "region", "title": "[ cluster ]", "x": 0, "y": 0, "w": 800, "h": 400},
+                {"id": "fixed", "type": "box", "label": "fixed", "x": 40, "y": 60},
+                {"id": "free", "type": "box", "label": "free", "in": "r"},
+            ],
+        }
+        g = from_spec(spec, measure)
+        place(g, "r", order(g, "r", rank(g, "r")))
+        free, fixed = g.nodes["free"], g.nodes["fixed"]
+        self.assertGreaterEqual(free.y, fixed.y + fixed.h + 60,
+                                "the free child goes 60 px below the lowest fixed child")
+        self.assertLessEqual(free.y, fixed.y + fixed.h + 60 + 20,
+                              "the offset is 60 px, rounded up to the grid")
+        self.assertIn("layout: mixed container r", g.warnings,
+                      "a mixed container warns")
+
+    def test_builds_and_lints_clean(self):
+        """A laid-out spec builds, and the result has no overlap findings."""
+        import build, lint
+
+        spec = {
+            "layout": "lr",
+            "elements": [
+                {"id": "a", "type": "box", "label": "a"},
+                {"id": "b", "type": "box", "label": "b"},
+                {"id": "c", "type": "box", "label": "c"},
+                {"type": "arrow", "from": "a", "to": "b", "label": "writes orders"},
+                {"type": "arrow", "from": "b", "to": "c"},
+            ],
+        }
+        g = from_spec(spec, measure)
+        place(g, None, order(g, None, rank(g, None)))
+        for it in spec["elements"]:
+            n = g.nodes.get(it.get("id"))
+            if n is not None and n.x is not None:
+                it["x"], it["y"] = n.x, n.y
+
+        import tempfile, json
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "out.excalidraw")
+            with open(out, "w", encoding="utf-8") as f:
+                json.dump(build.Builder(spec).build(), f)
+            findings = lint.lint(out)
+            rules = {f["rule"] for f in findings}
+            self.assertNotIn("box-overlap", rules, "the layout must not overlap boxes")
+            self.assertNotIn("arrow-through-box", rules,
+                             "the layout must not run an arrow through a box")
 
 
 @unittest.skip("stage 4 (#51) not implemented")
