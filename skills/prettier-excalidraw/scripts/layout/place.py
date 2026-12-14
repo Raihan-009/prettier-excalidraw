@@ -12,6 +12,16 @@ edge between them, clamped to 120-400 px. Every coordinate lands on the 20 px
 grid. A node with explicit coordinates is never moved (rule 1), and a
 container that mixes fixed and free children puts its free children in a row
 60 px below the lowest fixed one. Standard library only.
+
+The nodes within a rank are laid out in the order stage 2 gave, not in spec
+order: stage 2 has already removed the crossings, and laying the nodes out in
+spec order would put them straight back.
+
+A **free region** child is not laid out here. A region is only placed once it
+has a size, and the size is what #51 computes, so stage 3 leaves those
+regions alone and records a warning for each. A region with explicit
+coordinates is a fixed child and is placed like any other fixed child. See
+the "What #51 has to change in stage 3" section of the README.
 """
 from .graph import Graph
 
@@ -57,8 +67,50 @@ def _extent(graph, node_id):
     """The node's (width, height), tolerating a node that has neither."""
     n = graph.nodes.get(node_id)
     if n is None:
-        return 0.0, 0.0
+        c = graph.containers.get(node_id)
+        if c is None:
+            return 0.0, 0.0
+        return c.w or 0.0, c.h or 0.0
     return n.w or 0.0, n.h or 0.0
+
+
+def _is_fixed(graph, element_id):
+    """True when the element keeps the coordinates the spec gave it.
+
+    A node is fixed when it has explicit `x` / `y`. A region is fixed the same
+    way: a region with explicit `x` / `y` keeps them, because its size comes
+    with them. A region without coordinates is not fixed, and not free
+    either: #51 sizes the containers, so this stage leaves it alone.
+    """
+    n = graph.nodes.get(element_id)
+    if n is not None:
+        return n.fixed is not None
+    c = graph.containers.get(element_id)
+    return c is not None and c.fixed is not None
+
+
+def _is_free(graph, element_id):
+    """True when the element is laid out here rather than kept where it is.
+
+    A free region is not: its size is only known once #51 has sized the
+    containers, and a region of unknown size cannot be placed without
+    guessing. #51 lays those out, so they are left out here.
+    """
+    if element_id in graph.containers:
+        return False
+    n = graph.nodes.get(element_id)
+    return n is not None and n.fixed is None
+
+
+def _set_position(graph, element_id, x, y):
+    """Write the coordinates onto a node or a region."""
+    n = graph.nodes.get(element_id)
+    if n is not None:
+        n.x, n.y = x, y
+        return
+    c = graph.containers.get(element_id)
+    if c is not None:
+        c.x, c.y = x, y
 
 
 def _horizontal(graph):
@@ -97,30 +149,38 @@ def _place_mixed(graph, container_id, free, fixed):
     origin of the drawing.
     """
     # How far the fixed children reach down, so the row starts clear of them,
-    # and where they start across, so the row sits beside them.
-    lowest = 0.0
+    # and where they start across, so the row sits beside them. The lowest
+    # fixed child is the one that reaches furthest down; a child above the
+    # origin counts too, so the row follows it rather than the origin.
+    lowest = None
     leading = None
     for nid in fixed:
-        n = graph.nodes[nid]
+        pos = graph.nodes[nid].fixed if nid in graph.nodes else graph.containers[nid].fixed
         w, h = _extent(graph, nid)
-        lowest = max(lowest, n.fixed[1] + h)
-        if leading is None or n.fixed[0] < leading:
-            leading = n.fixed[0]
+        bottom = pos[1] + h
+        if lowest is None or bottom > lowest:
+            lowest = bottom
+        if leading is None or pos[0] < leading:
+            leading = pos[0]
+    if lowest is None:
+        lowest = 0.0
     if leading is None:
         leading = 0.0
     row_y = _snap_up(lowest + MIXED_ROW_GAP)
     cross = _snap(leading)
     for nid in free:
-        n = graph.nodes[nid]
         w, h = _extent(graph, nid)
-        n.x = cross
-        n.y = row_y
+        _set_position(graph, nid, cross, row_y)
         cross = _next_on_grid(cross + w, SIBLING_GAP)
     # The root has no container id, but it is still a level that mixes fixed
     # and free children, so it warns too: the caller needs to be able to tell
-    # a normal layout from one that fell back to the mixed rule.
+    # a normal layout from one that fell back to the mixed rule. The warning
+    # is per container, so laying the same container out twice does not
+    # repeat it.
     name = container_id if container_id is not None else "root"
-    graph.warnings.append(f"layout: mixed container {name}")
+    warning = f"layout: mixed container {name}"
+    if warning not in graph.warnings:
+        graph.warnings.append(warning)
 
 
 def place(graph: Graph, container_id, orders):
@@ -129,10 +189,14 @@ def place(graph: Graph, container_id, orders):
     `orders` is stage 2's `{rank: [node_ids]}`. The rank axis follows
     `graph.direction`; each rank is centred on the cross-axis, its nodes about
     20 px apart edge to edge, and every coordinate lands on the 20 px grid.
+    The nodes within a rank are placed in the order `orders` gives them, so
+    the crossings stage 2 removed stay removed.
 
     Nodes with explicit coordinates keep them (rule 1). A container that mixes
     fixed and free children places its free children in a row 60 px below the
-    lowest fixed child and records a warning.
+    lowest fixed child and records a warning. A free region child is left to
+    #51, which is the stage that sizes the containers; it is reported in
+    `graph.warnings` rather than dropped silently.
 
     Every placed node ends up with an `x` and a `y`, the fixed ones included,
     so `node.fixed is not None` is what tells a later stage which coordinates
@@ -144,26 +208,47 @@ def place(graph: Graph, container_id, orders):
         for nid in ids:
             ranked[nid] = r
 
-    free = [nid for nid in kids if nid in graph.nodes and graph.nodes[nid].fixed is None]
-    fixed = [nid for nid in kids if nid in graph.nodes and graph.nodes[nid].fixed is not None]
+    # A region is a child like any other, but only once it has a size: #51
+    # sizes the containers, and until then a free region's size is unknown, so
+    # it is left out of the layout here and placed by that stage. A region
+    # with explicit coordinates keeps them and is treated as fixed, because
+    # its size comes with them.
+    free = [nid for nid in kids if _is_free(graph, nid)]
+    fixed = [nid for nid in kids if _is_fixed(graph, nid)]
+
+    # A free region is left to #51, so say so rather than dropping it
+    # silently: whoever reads the warnings knows the region was not placed
+    # here and why.
+    for nid in kids:
+        if nid in graph.containers and nid not in fixed:
+            warning = f"layout: region {nid} not placed by stage 3; #51 lays it out"
+            if warning not in graph.warnings:
+                graph.warnings.append(warning)
 
     # A fixed node keeps its coordinates (rule 1). They are written back so the
     # model carries a complete set of positions, exactly as the free nodes get.
     for nid in fixed:
-        n = graph.nodes[nid]
-        n.x, n.y = n.fixed
+        pos = graph.nodes[nid].fixed if nid in graph.nodes else graph.containers[nid].fixed
+        _set_position(graph, nid, pos[0], pos[1])
 
     if fixed and free:
         _place_mixed(graph, container_id, free, fixed)
         return
 
+    # The nodes in a rank are laid out in the order stage 2 gave, not in spec
+    # order: stage 2 has already removed the crossings, and putting the nodes
+    # back in spec order would put the crossings straight back into the
+    # coordinates (rule 4 is what stage 2 applied, not what stage 3 repeats).
     by_rank = {}
+    for r, ids in orders.items():
+        placed = [nid for nid in ids if nid in free]
+        if placed:
+            by_rank.setdefault(r, []).extend(placed)
+    # A node stage 2 did not order still has to be placed. It has no rank of its
+    # own, so it joins rank 0, after the nodes stage 2 did order.
     for nid in free:
-        by_rank.setdefault(ranked.get(nid, 0), []).append(nid)
-    # ties break on element order in the spec (rule 4)
-    order_of = {nid: i for i, nid in enumerate(kids)}
-    for r in by_rank:
-        by_rank[r].sort(key=lambda nid: order_of[nid])
+        if nid not in ranked:
+            by_rank.setdefault(0, []).append(nid)
 
     horizontal = _horizontal(graph)
     rank_pos = 0.0
@@ -199,24 +284,21 @@ def place(graph: Graph, container_id, orders):
             extents.append(extent)
         # Centre the run on the axis. The run's extent is not always a
         # multiple of two grid steps, so the shift is the grid step that
-        # leaves the centre closest to the axis. Two shifts can tie; the
-        # smaller one wins, so the run leans towards the origin.
+        # leaves the centre closest to the axis. When the two candidate
+        # shifts are exactly equally close the tie goes to the even step
+        # number, which is what `round()` does: an exact half rounds to the
+        # even neighbour. The earlier code said the smaller shift won, which
+        # was never true: the test after the `round()` could not fire.
         if positions:
             first, last = positions[0], positions[-1] + extents[-1]
             mid = (first + last) / 2.0
             shift = -GRID * int(round(mid / GRID))
-            if abs(mid + shift) > abs(mid + shift - GRID):
-                shift -= GRID
         else:
             shift = 0
         for nid, pos in zip(ids, positions):
-            n = graph.nodes[nid]
-            if horizontal:
-                n.x = _snap_up(rank_pos)
-                n.y = pos + shift
-            else:
-                n.y = _snap_up(rank_pos)
-                n.x = pos + shift
+            x = _snap_up(rank_pos) if horizontal else int(pos + shift)
+            y = int(pos + shift) if horizontal else _snap_up(rank_pos)
+            _set_position(graph, nid, x, y)
 
         # the next rank starts after this one, plus the gap between them
         gap = 0
