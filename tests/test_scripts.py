@@ -332,6 +332,66 @@ class TestSmallBugs(unittest.TestCase):
             ohits = [f for f in lint.lint(p3) if f["rule"] == "box-overlap"]
             self.assertTrue(any(h["id"] == "boom" or "boom" in h["message"] for h in ohits))
 
+    def test_box_overlap_cell_grid_on_several_strips(self):
+        """Cells are grouped per strip, so uneven gaps between strips are fine (#62)."""
+        def rect(eid, x, y, w, h, fill="#a5d8ff"):
+            return {"id": eid, "type": "rectangle", "x": x, "y": y, "width": w, "height": h,
+                    "backgroundColor": fill, "strokeColor": "#1e1e1e", "fillStyle": "solid",
+                    "roughness": 0, "strokeStyle": "solid", "strokeWidth": 2, "roundness": None,
+                    "isDeleted": False, "boundElements": []}
+
+        # two strips in one row, three cells each, an uneven gap between the strips
+        strip_a = rect("strip_a", 0, 100, 300, 40, "#ffec99")
+        strip_b = rect("strip_b", 700, 100, 300, 40, "#ffec99")
+        cells_a = [rect(f"a{i}", 20 + i * 90, 95, 50, 50) for i in range(3)]
+        cells_b = [rect(f"b{i}", 720 + i * 90, 95, 50, 50) for i in range(3)]
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "two.excalidraw")
+            json.dump({"type": "excalidraw", "version": 2, "elements": [strip_a, strip_b] + cells_a + cells_b},
+                      open(p, "w", encoding="utf-8"))
+            findings = lint.lint(p)
+            self.assertEqual([f for f in findings if f["rule"] == "box-overlap"], [],
+                             "each cell sits on its own strip, so none is a collision")
+            self.assertEqual([f for f in findings if f["rule"] == "child-before-parent"], [],
+                             "the strip is each cell's container for z-order")
+
+            # a cell that really sits on the other strip is still flagged
+            stray = rect("stray", 660, 95, 50, 50, "#ffc9c9")
+            p2 = os.path.join(td, "stray.excalidraw")
+            json.dump({"type": "excalidraw", "version": 2, "elements": [strip_b] + cells_b + [stray]},
+                      open(p2, "w", encoding="utf-8"))
+            hits = [f for f in lint.lint(p2) if f["rule"] == "box-overlap"]
+            self.assertTrue(any("stray" in h["message"] for h in hits),
+                            "the stray cell overlaps the strip, so it is a collision")
+            self.assertFalse(any(h["id"] in {"b0", "b1", "b2"} for h in hits),
+                             "the strip's own cells stay clean while the stray one is flagged")
+
+    def test_cell_grid_on_several_strips_with_uneven_gaps(self):
+        """The register case: several 97x19 strips, uneven gaps between them (#62)."""
+        def rect(eid, x, y, w, h, fill="#a5d8ff"):
+            return {"id": eid, "type": "rectangle", "x": x, "y": y, "width": w, "height": h,
+                    "backgroundColor": fill, "strokeColor": "#1e1e1e", "fillStyle": "solid",
+                    "roughness": 0, "strokeStyle": "solid", "strokeWidth": 2, "roundness": None,
+                    "isDeleted": False, "boundElements": []}
+
+        # the shape of a CPU register row: a strip carries three 97x19 cells, and
+        # the strips sit in one row with the uneven gaps the maintainer reported
+        gaps = [35, 4, 29, 40, 34, 4, 29, 120]
+        strips, cells = [], []
+        x = 0
+        for s in range(4):
+            w = 3 * 97 + 40
+            strips.append(rect(f"s{s}", x, 100, w, 19))
+            for c in range(3):
+                cells.append(rect(f"s{s}c{c}", x + 10 + c * 97, 100, 97, 19))
+            x += w + gaps[s]
+        parents = lint.cell_grid_parents(strips + cells)
+        self.assertEqual(len(parents), 12, "every cell is grouped, three per strip")
+        for s in range(4):
+            for c in range(3):
+                self.assertEqual(parents[f"s{s}c{c}"]["id"], f"s{s}",
+                                 "each cell belongs to the strip it sits on")
+
 
 class TestStripTitles(unittest.TestCase):
     """Mixed diagrams: a flow drawn across layer strips keeps off the strip titles (#10)."""

@@ -42,68 +42,106 @@ def icon_groups(els):
 CELL_GRID_AREA = 2500
 
 
+def _centre(e):
+    """The centre point of an element's bounding box."""
+    b = bbox(e)
+    return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+
+
+def _on_strip(cell, strip):
+    """True when the cell sits on the strip: its centre is inside, or it overlaps.
+
+    Cells may overhang the strip (they are drawn on top of it), so overlap counts
+    too. The 4 px slack matches the tolerance the other lint rules use.
+    """
+    cb = bbox(cell)
+    sb = bbox(strip)
+    cx, cy = _centre(cell)
+    centre_in = sb[0] - 4 <= cx <= sb[2] + 4 and sb[1] - 4 <= cy <= sb[3] + 4
+    return centre_in or overlap(cb, sb)
+
+
+def _even_run(cells, axis):
+    """The longest run of cells evenly spaced along the axis, or None.
+
+    The cells are already known to share a size and to sit on one strip. A stray
+    cell that touches the strip but does not belong to the grid must not poison
+    the run, so the evenly spaced run is found first and only that run is used.
+    """
+    # primary = the shared (across) coordinate, secondary = the along-axis key
+    def centre(r):
+        b = bbox(r)
+        return ((b[1] + b[3]) / 2, (b[0] + b[2]) / 2) if axis == "row" else ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
+
+    primaries = [centre(r)[0] for r in cells]
+    if max(primaries) - min(primaries) > 8:
+        return None
+    ordered = sorted(cells, key=lambda r: centre(r)[1])
+    secs = [centre(r)[1] for r in ordered]
+    gaps = [secs[i + 1] - secs[i] for i in range(len(secs) - 1)]
+    best = None
+    for i in range(len(gaps)):
+        for j in range(i + 1, len(gaps) + 1):
+            window = gaps[i:j]
+            if min(window) <= 0 or max(window) - min(window) > 12:
+                continue
+            run = ordered[i:j + 1]
+            if best is None or len(run) > len(best[0]):
+                best = (run, secs[i:j + 1])
+    return best
+
+
 def cell_grid_parents(filled_rects):
     """Map cell id -> strip element for intentional small-cell grids.
 
     Same-sized boxes (area <= CELL_GRID_AREA, equal width and height) that sit on one
     larger box in a row or column with regular spacing: the strip is their container
     for overlap and z-order. Cells may overhang the strip (drawn on top of it).
+
+    The cells are grouped PER STRIP, not by size across the whole drawing. A row
+    that holds several strips with uneven gaps between them (a CPU register
+    diagram, say) has one regular run of cells per strip; grouping every
+    equal-sized cell together would mix the runs, and the uneven inter-strip gap
+    would break the spacing check for all of them (#62).
     """
     cells = [r for r in filled_rects if area(bbox(r)) <= CELL_GRID_AREA]
-    by_size = {}
-    for c in cells:
-        b = bbox(c)
-        key = (round(b[2] - b[0]), round(b[3] - b[1]))
-        by_size.setdefault(key, []).append(c)
     out = {}
-    for group in by_size.values():
-        if len(group) < 2:
+    for strip in filled_rects:
+        sb = bbox(strip)
+        # a strip may itself be small enough to count as a cell, so it is not
+        # excluded by the cell-area cutoff; what rules it out is being too small
+        # for the cells it would carry, which is checked per size group below
+        on_strip = [c for c in cells if c is not strip and _on_strip(c, strip)]
+        if len(on_strip) < 2:
             continue
-        # try row (shared y-centre) then column (shared x-centre)
-        for axis in ("row", "col"):
-            def centre(r, ax=axis):
-                b = bbox(r)
-                return ((b[1] + b[3]) / 2, (b[0] + b[2]) / 2) if ax == "row" else ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
-
-            # primary = shared coordinate, secondary = along-axis sort key
-            primaries = [centre(r)[0] for r in group]
-            if max(primaries) - min(primaries) > 8:
+        # within one strip, cells that share a size belong to one grid
+        by_size = {}
+        for c in on_strip:
+            b = bbox(c)
+            by_size.setdefault((round(b[2] - b[0]), round(b[3] - b[1])), []).append(c)
+        for group in by_size.values():
+            if len(group) < 2:
                 continue
-            ordered = sorted(group, key=lambda r: centre(r)[1])
-            secs = [centre(r)[1] for r in ordered]
-            gaps = [secs[i + 1] - secs[i] for i in range(len(secs) - 1)]
-            if not gaps or min(gaps) <= 0:
+            # the strip must be meaningfully larger than the cells it carries
+            if area(sb) <= area(bbox(group[0])) * 1.5:
                 continue
-            if max(gaps) - min(gaps) > 12:
-                continue
-            # find a strip that every cell sits on (centre inside, or any overlap)
-            for strip in filled_rects:
-                if strip in group:
+            # try row (shared y-centre) then column (shared x-centre)
+            for axis in ("row", "col"):
+                found = _even_run(group, axis)
+                if not found:
                     continue
-                sb = bbox(strip)
-                if area(sb) <= area(bbox(group[0])) * 1.5:
-                    continue
-                ok = True
-                for c in ordered:
-                    cb = bbox(c)
-                    cx, cy = (cb[0] + cb[2]) / 2, (cb[1] + cb[3]) / 2
-                    centre_in = sb[0] - 4 <= cx <= sb[2] + 4 and sb[1] - 4 <= cy <= sb[3] + 4
-                    if not (centre_in or overlap(cb, sb)):
-                        ok = False
-                        break
-                if not ok:
-                    continue
-                # strip should span the run of cells along the axis
+                run, secs = found
+                # the strip should span the run of cells along the axis
                 if axis == "row":
                     if sb[0] > secs[0] + 4 or sb[2] < secs[-1] - 4:
                         continue
                 else:
                     if sb[1] > secs[0] + 4 or sb[3] < secs[-1] - 4:
                         continue
-                for c in ordered:
+                for c in run:
                     out[c["id"]] = strip
                 break
-            if any(c["id"] in out for c in ordered):
+            if any(c["id"] in out for c in group):
                 break
     return out
 
